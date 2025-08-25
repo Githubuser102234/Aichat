@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gemini Chat</title>
+    <!-- Tailwind CSS CDN for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts for Inter font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0f2f5;
+            /* Ensure the body itself can scroll if content overflows */
+            min-height: 100vh; /* Make sure body takes at least full viewport height */
+            display: flex; /* Use flexbox for body to center content */
+            flex-direction: column;
+            align-items: center;
+            justify-center; /* Center vertically if content is short */
+            padding: 1rem; /* Add some padding around the chat box */
+        }
+        /* No custom scrollbar needed here, as the body handles scrolling */
+    </style>
+</head>
+<body class="flex-col min-h-screen bg-gray-100 p-4 sm:p-6">
+    <div class="flex flex-col w-full max-w-md bg-white rounded-lg shadow-xl overflow-hidden">
+        <!-- Chat Header -->
+        <div class="bg-gradient-to-r from-blue-600 to-indigo-700 text-white p-4 flex items-center justify-between shadow-md">
+            <h1 class="text-xl font-semibold">Gemini Chat</h1>
+            <span id="user-id-display" class="text-sm opacity-80">User ID: Loading...</span>
+        </div>
+
+        <!-- Chat History - This will now grow dynamically -->
+        <div id="chat-history" class="p-4 space-y-4">
+            <!-- Initial message -->
+            <div class="flex justify-start">
+                <div class="bg-gray-200 text-gray-800 rounded-lg py-2 px-4 max-w-[80%] break-words shadow-sm">
+                    Hello! How can I assist you today?
+                </div>
+            </div>
+        </div>
+
+        <!-- Chat Input - This will naturally sit immediately below the last message -->
+        <div class="border-t border-gray-200 p-4 bg-white flex items-center gap-2">
+            <input type="text" id="user-input" placeholder="Type your message..."
+                   class="flex-1 p-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-sm"
+                   onkeydown="if(event.key === 'Enter') document.getElementById('send-button').click()">
+            <button id="send-button"
+                    class="bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 px-5 rounded-lg transition duration-300 ease-in-out transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 shadow-md">
+                Send
+            </button>
+        </div>
+
+        <!-- Loading Indicator -->
+        <div id="loading-indicator" class="hidden flex items-center justify-center p-3 text-blue-600 font-medium">
+            <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            Generating response...
+        </div>
+    </div>
+
+    <script type="module">
+        // Firebase imports
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+
+        // Global variables for Firebase config and app ID
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+
+        let app;
+        let auth;
+        let userId = 'loading...';
+        let chatHistory = []; // Stores the conversation for Gemini API
+
+        const chatHistoryDiv = document.getElementById('chat-history');
+        const userInput = document.getElementById('user-input');
+        const sendButton = document.getElementById('send-button');
+        const loadingIndicator = document.getElementById('loading-indicator');
+        const userIdDisplay = document.getElementById('user-id-display');
+
+        // Initialize Firebase and authenticate
+        async function initFirebase() {
+            try {
+                if (Object.keys(firebaseConfig).length > 0) {
+                    app = initializeApp(firebaseConfig);
+                    auth = getAuth(app);
+
+                    onAuthStateChanged(auth, async (user) => {
+                        if (user) {
+                            userId = user.uid;
+                            userIdDisplay.textContent = `User ID: ${userId.substring(0, 8)}...`; // Displaying a truncated ID
+                        } else {
+                            // Sign in anonymously if no user is found
+                            try {
+                                if (typeof __initial_auth_token !== 'undefined') {
+                                    await signInWithCustomToken(auth, __initial_auth_token);
+                                } else {
+                                    await signInAnonymously(auth);
+                                }
+                                userId = auth.currentUser?.uid || crypto.randomUUID();
+                                userIdDisplay.textContent = `User ID: ${userId.substring(0, 8)}...`;
+                            } catch (error) {
+                                console.error("Firebase authentication failed:", error);
+                                userIdDisplay.textContent = 'User ID: Error';
+                            }
+                        }
+                    });
+                } else {
+                    console.warn("Firebase config not found. Running without Firebase auth.");
+                    userId = crypto.randomUUID(); // Generate a random ID if Firebase isn't configured
+                    userIdDisplay.textContent = `User ID: ${userId.substring(0, 8)}...`;
+                }
+            } catch (error) {
+                console.error("Error initializing Firebase:", error);
+                userId = crypto.randomUUID();
+                userIdDisplay.textContent = `User ID: ${userId.substring(0, 8)}...`;
+            }
+        }
+
+        /**
+         * Appends a message to the chat history display and scrolls smoothly to the bottom of the page.
+         * @param {string} text - The message text.
+         * @param {string} sender - 'user' or 'gemini'.
+         */
+        function appendMessage(text, sender) {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `flex ${sender === 'user' ? 'justify-end' : 'justify-start'}`;
+
+            const messageBubble = document.createElement('div');
+            messageBubble.className = `rounded-lg py-2 px-4 max-w-[80%] break-words shadow-sm ${
+                sender === 'user'
+                    ? 'bg-blue-500 text-white'
+                    : 'bg-gray-200 text-gray-800'
+            }`;
+            messageBubble.textContent = text;
+            messageDiv.appendChild(messageBubble);
+            chatHistoryDiv.appendChild(messageDiv);
+
+            // Scroll the entire window smoothly to the bottom
+            window.scrollTo({
+                top: document.body.scrollHeight,
+                behavior: 'smooth'
+            });
+        }
+
+        /**
+         * Calls the Gemini API with exponential backoff.
+         * @param {Array} history - The chat history to send to the API.
+         * @param {number} retries - Number of retries attempted.
+         * @param {number} delay - Current delay before retrying.
+         * @returns {Promise<string>} The Gemini's response text.
+         */
+        async function callGeminiAPIWithBackoff(history, retries = 0, delay = 1000) {
+            const apiKey = ""; // Canvas will automatically provide the API key
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+            const payload = {
+                contents: history,
+            };
+
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    if (response.status === 429 && retries < 5) { // Too Many Requests
+                        await new Promise(res => setTimeout(res, delay));
+                        return callGeminiAPIWithBackoff(history, retries + 1, delay * 2);
+                    }
+                    throw new Error(`API error: ${response.status} ${response.statusText}`);
+                }
+
+                const result = await response.json();
+                if (result.candidates && result.candidates.length > 0 &&
+                    result.candidates[0].content && result.candidates[0].content.parts &&
+                    result.candidates[0].content.parts.length > 0) {
+                    return result.candidates[0].content.parts[0].text;
+                } else {
+                    console.error("Unexpected API response structure:", result);
+                    return "Sorry, I couldn't get a response from Gemini.";
+                }
+            } catch (error) {
+                console.error("Error calling Gemini API:", error);
+                if (retries < 5) {
+                    await new Promise(res => setTimeout(res, delay));
+                    return callGeminiAPIWithBackoff(history, retries + 1, delay * 2);
+                }
+                return "Failed to connect to Gemini API after multiple retries.";
+            }
+        }
+
+        /**
+         * Handles sending user messages and getting Gemini's response.
+         */
+        async function sendMessage() {
+            const message = userInput.value.trim();
+            if (!message) return;
+
+            appendMessage(message, 'user');
+            chatHistory.push({ role: "user", parts: [{ text: message }] });
+            userInput.value = ''; // Clear input field immediately
+            sendButton.disabled = true;
+            loadingIndicator.classList.remove('hidden');
+
+            try {
+                const geminiResponse = await callGeminiAPIWithBackoff(chatHistory);
+                appendMessage(geminiResponse, 'gemini');
+                chatHistory.push({ role: "model", parts: [{ text: geminiResponse }] });
+            } catch (error) {
+                console.error("Error in sendMessage:", error);
+                appendMessage("Oops! Something went wrong. Please try again.", 'gemini');
+            } finally {
+                sendButton.disabled = false;
+                loadingIndicator.classList.add('hidden');
+            }
+        }
+
+        // Event Listeners
+        sendButton.addEventListener('click', sendMessage);
+        userInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                sendMessage();
+            }
+        });
+
+        // Initialize Firebase when the window loads
+        window.onload = initFirebase;
+    </script>
+</body>
+</html>
